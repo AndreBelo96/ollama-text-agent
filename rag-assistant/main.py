@@ -61,7 +61,7 @@ def setup_vector_store():
     )
 
     chroma_collection = chroma_client.get_or_create_collection(
-        "company_docs"
+        COLLECTION_NAME
     )
 
     vector_store = ChromaVectorStore(

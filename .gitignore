@@ -16,3 +16,4 @@ venv/
 *.xml
 
 /rag-assistant/data/chroma_db/
+/rag-assistant/data/

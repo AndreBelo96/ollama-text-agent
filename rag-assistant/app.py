@@ -2,12 +2,12 @@ import tkinter as tk
 from tkinter import scrolledtext
 import threading
 from main import setup_rag
-
+from rag import rispondi
 
 class RAGApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("ACME RAG Assistant")
+        self.root.title("Assistente scuola")
         self.root.geometry("800x700")
         self.index = None
         self.build_ui()
@@ -17,7 +17,7 @@ class RAGApp:
         # Header
         tk.Label(
             self.root,
-            text="🔍 ACME RAG Assistant",
+            text="Assistente scuola",
             font=("Arial", 18, "bold")
         ).pack(pady=10)
 
@@ -50,11 +50,8 @@ class RAGApp:
 
         self.pipeline_labels = {}
         steps = [
-            ("queries", "Generating queries"),
-            ("retrieval", "Retrieving chunks"),
-            ("reranking", "Reranking"),
-            ("generation", "Generating answer"),
-            ("validation", "Validating answer"),
+            ("retrieval", "Ricerca nei documenti"),
+            ("generation", "Scrittura risposta"),
         ]
 
         for key, label in steps:
@@ -114,7 +111,7 @@ class RAGApp:
         threading.Thread(target=run, daemon=True).start()
 
     def on_rag_ready(self):
-        self.append_chat("RAG Assistant ready! Ask me anything about ACME Tech.\n\n", "sources")
+        self.append_chat("RAG Assistant pronto! Chiedimi qualsiasi cosa riguardo la scuola.\n\n", "sources")
         self.append_chat("─" * 60 + "\n\n", "separator")
         self.send_button.config(state=tk.NORMAL)
         self.user_input.focus()
@@ -137,67 +134,26 @@ class RAGApp:
         ).start()
 
     def run_pipeline(self, question):
+        def avanzamento(passo, testo):
+            if testo is None:
+                self.set_step(passo, "⏳ In corso...", "orange")
+            else:
+                self.set_step(passo, f"✅ {testo}", "green")
+
         try:
-            # Step 1: queries
-            self.set_step("queries", "⏳ Running...", "orange")
-            from main import generate_queries, retrieve, rerank, build_context, build_prompt, generate
-
-            queries = generate_queries(question)
-            queries.insert(0, question)
-            self.set_step("queries", f"✅ {len(queries)} queries", "green")
-
-            # Step 2: retrieval
-            self.set_step("retrieval", "⏳ Running...", "orange")
-            from main import deduplicate_nodes
-            retriever = self.index.as_retriever(similarity_top_k=3)
-            all_nodes = []
-            for q in queries:
-                all_nodes.extend(retriever.retrieve(q))
-            nodes = deduplicate_nodes(all_nodes)
-            self.set_step("retrieval", f"✅ {len(nodes)} chunks", "green")
-
-            # Step 3: reranking
-            self.set_step("reranking", "⏳ Running...", "orange")
-            nodes = rerank(nodes, question)
-            self.set_step("reranking", f"✅ {len(nodes)} chunks", "green")
-
-            # Step 4: generation
-            self.set_step("generation", "⏳ Running...", "orange")
-            context = build_context(nodes)
-            prompt = build_prompt(question, context)
-            answer = generate(prompt)
-            self.set_step("generation", "✅ Done", "green")
-
-            # Step 5: validation
-            self.set_step("validation", "⏳ Running...", "orange")
-            from main import validate
-            verdict, reason = validate(answer, context, question)
-
-            color = "green" if verdict == "VALID" else "orange" if verdict == "INCOMPLETE" else "red"
-            self.set_step("validation", f"✅ {verdict}", color)
-
-            # Mostra risposta
-            self.root.after(0, lambda: self.show_answer(answer, nodes, verdict, reason))
-
+            risultato = rispondi(self.index, question, avanzamento)
+            self.root.after(0, lambda: self.show_answer(*risultato))
         except Exception as e:
-            self.root.after(0, lambda: self.show_error(str(e)))
+            messaggio = str(e)
+            self.root.after(0, lambda: self.show_error(messaggio))
 
-    def show_answer(self, answer, nodes, verdict, reason):
-        self.append_chat(f"Assistant:\n{answer}\n\n", "assistant")
+    def show_answer(self, risposta, fonti, esito, motivo):
+        self.append_chat(f"Assistente:\n{risposta}\n\n", "assistant")
 
-        # mostra verdict
-        if verdict == "VALID":
-            self.append_chat(f"✅ Validated\n", "valid")
-        elif verdict == "INCOMPLETE":
-            self.append_chat(f"⚠️ Incomplete: {reason}\n", "warning")
-        else:
-            self.append_chat(f"❌ Invalid: {reason}\n", "error")
+        self.append_chat("Controlla sempre la fonte.\n", "warning")
 
-        sources = ", ".join([
-            f"{n.metadata.get('file_name', 'unknown')} ({round(n.score, 2)})"
-            for n in nodes
-        ])
-        self.append_chat(f"Sources: {sources}\n", "sources")
+        elenco = "\n".join(f"  [{i}] {f}" for i, f in enumerate(fonti, 1))
+        self.append_chat(f"Fonti:\n{elenco}\n", "sources")
         self.append_chat("\n" + "─" * 60 + "\n\n", "separator")
 
         self.send_button.config(state=tk.NORMAL)

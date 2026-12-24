@@ -41,7 +41,7 @@ def chiedi_json(prompt, schema):
 def leggi_punti(path):
     """Punti della bozza con la loro fase. Lo 0 è intestazione e chiusura."""
     punti = [{"n": 0, "titolo": "Intestazione e chiusura: classe, data, orari, "
-              "presidente, segretario, presenti e assenti", "fase": 0}]
+                                "presidente, segretario, docenti assenti", "fase": 0, "intero": ""}]
     fase = 1
     for p in Document(path).paragraphs:
         t = p.text.strip()
@@ -52,7 +52,8 @@ def leggi_punti(path):
             continue
         m = re.match(r"PUNTO (\d+)[\s–-]*(.*)", t)
         n = int(m.group(1)) if m else punti[-1]["n"] + 1
-        punti.append({"n": n, "titolo": m.group(2) if m else t, "fase": fase})
+        punti.append({"n": n, "titolo": m.group(2) if m else t,
+                      "fase": fase, "intero": t})
     return punti
 
 
@@ -121,7 +122,14 @@ Regole:
     for v in voci:
         r = proposte.get(v["id"], {})
         v["punto"] = r.get("punto", -1)
-        v["domanda"] = r.get("domanda", "").strip()
+        domanda = r.get("domanda", "").strip()
+        v["domanda"] = domanda if domanda.endswith("?") else ""
+        # ingresso e assenze dei rappresentanti: lo so già, non serve chiedere
+        if v["fase"] == 2 and re.search(r"rappresentanti|\bmanca|assent",
+                                        v["testo"], re.IGNORECASE):
+            for p in punti:
+                if "RAPPRESENTANTI" in p["titolo"]:
+                    v["punto"], v["domanda"] = p["n"], ""
 
 
 # ── 3. Domande a te ──────────────────────────────────────────

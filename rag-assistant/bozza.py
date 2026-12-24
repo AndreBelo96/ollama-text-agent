@@ -4,6 +4,7 @@ import sys
 from docx import Document
 from docx.enum.text import WD_COLOR_INDEX
 from docx.table import Table
+from pathlib import Path
 
 
 def e_giallo(run):
@@ -19,12 +20,13 @@ def e_titolo(testo):
 
 def analizza(path):
     """Elenca tutto ciò che nella bozza è da compilare, in ordine."""
-    doc = Document(path)
+    doc = Document(path) if isinstance(path, (str, Path)) else path
     campi, titolo = [], "INIZIO"
 
     def aggiungi(tipo, contesto):
         campi.append({"id": f"C{len(campi) + 1}", "tipo": tipo,
-                      "sezione": titolo, "contesto": contesto})
+                      "sezione": titolo, "contesto": contesto,
+                      "elemento": elemento})
 
     for elemento in doc.iter_inner_content():
         if isinstance(elemento, Table):

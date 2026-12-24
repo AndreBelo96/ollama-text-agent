@@ -105,8 +105,11 @@ class RAGApp:
         self.append_chat("Setting up RAG pipeline...\n", "sources")
 
         def run():
-            self.index = setup_rag()
-            self.root.after(0, self.on_rag_ready)
+            try:
+                self.index = setup_rag()
+                self.root.after(0, self.on_rag_ready)
+            except Exception as e:
+                self.append_chat(f"Errore: {e}\n", "error")
 
         threading.Thread(target=run, daemon=True).start()
 

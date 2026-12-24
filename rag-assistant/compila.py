@@ -175,30 +175,27 @@ def pulisci(testo):
                    testo)
     return re.sub(r"\s+", " ", testo).strip()
 
-def scrivi_testo(titolo, fatti):
+def scrivi_testo(fatti):
     schema = {"type": "object", "required": ["testo"],
               "properties": {"testo": {"type": "string"}}}
     testo = chiedi_json(f"""Scrivi un paragrafo del verbale di un consiglio di classe.
-
-ARGOMENTO (solo per capire il contesto): {titolo}
 
 APPUNTI:
 {fatti}
 
 Regole:
-- L'argomento non è un fatto: non scrivere che qualcosa è stato redatto,
-  verificato o deliberato se non è negli appunti.
 - Un unico testo continuo: niente elenchi, numerazione o parti da completare.
 - Italiano formale, terza persona, tempo presente.
 - Al massimo una o due frasi per ogni appunto, unendo quelli simili.
 - Usa SOLO gli appunti: niente cause, giudizi, proposte o dettagli in più.
 - Riporta tutti gli appunti, con numeri, date e nomi identici.
-- Non ripetere il titolo.""", schema)["testo"]
+- Non scrivere che qualcosa è stato esaminato, verificato o deliberato
+  se gli appunti non lo dicono.""", schema)["testo"]
     return pulisci(testo)
 
 def rivedi(n, titolo, appunti, avvisi):
     """Mostra il paragrafo e te lo fa approvare o riscrivere."""
-    testo = scrivi_testo(titolo, appunti)
+    testo = scrivi_testo(appunti)
     detti = numeri(appunti)
     while True:
         print(f"\n── Punto {n} ──\n{testo}")
@@ -243,7 +240,7 @@ def leggi_uda(fatti):
                            "uda": {"type": "integer"},
                            "ore": {"type": "integer"}}}}}}
     return chiedi_json(f"""Estrai le ore di educazione civica dagli appunti:
-disciplina, numero dell'UDA e ore. Non sommare e non aggiungere nulla.
+disciplina, numero dell'UDA e ore. "Civica" è l'argomento, non una disciplina. Non sommare e non aggiungere nulla.
 
 APPUNTI:
 {fatti}""", schema)["ore"]
@@ -298,7 +295,7 @@ def abbina_disciplina(nome, docenti):
             return scelte[int(r) - 1]
         print("   Numero non in elenco.")
 
-def riempi_giallo(p, risposte, appunti):
+def riempi_giallo(p, risposte, appunti, avvisi):
     """Per ogni (istruzione) propone il valore trovato negli appunti."""
     testo = p.text
     while m := re.search(r"(?:XX )?(\([^)]+\))", testo):
@@ -307,11 +304,15 @@ def riempi_giallo(p, risposte, appunti):
         if chiave == "(specificare)" or chiave not in risposte:
             frase = f"{prima}[...]{dopo}"
             trovato = valori_spazi(frase, appunti)[0]
+            trovato = str(PAROLE_NUMERO.get(trovato.lower(), trovato))
             if len(trovato) > 60:  # troppo lungo: non è il dato cercato
                 trovato = ""
             aiuto = f" [Invio = {trovato}]" if trovato else ""
             risposte[chiave] = (domanda(f"...{prima[-45:]}{chiave}{aiuto}:")
                                 or trovato or "_____")
+            if trovato and risposte[chiave] != trovato:
+                avvisi.append(f"Hai scritto \"{risposte[chiave]}\" ma negli "
+                              f"appunti c'è \"{trovato}\": {chiave}")
             if prima.rstrip().endswith("meta"):
                 risposte["(specificare la meta)"] = risposte[chiave]
         testo = prima + risposte[chiave] + dopo
@@ -419,7 +420,7 @@ def compila(bozza, dati, uscita):
                 voti = chiedi_voti("Votazione")
             elif (re.search(r"\([^)]+\)", p.text) and "cognome e nome"
                   not in re.sub(r"\([^)]+\)", "", p.text)):
-                riempi_giallo(p, risposte, tutti_appunti)
+                riempi_giallo(p, risposte, tutti_appunti, avvisi)
             elif any(e_giallo(r) for r in p.runs):
                 avvisi.append(f"In giallo, da finire a mano: {p.text[:50]}...")
         if voti:
@@ -460,8 +461,6 @@ def compila(bozza, dati, uscita):
                     if not valore:
                         mostra = frase.replace("[...]", "[?]", 1)
                         valore = domanda(f"{mostra[:160]}\n   [?] =") or "_____"
-                        if valore == "_____":
-                            avvisi.append(f"Spazio vuoto: {mostra[:60]}...")
                     frase = frase.replace("[...]", valore, 1)
                 scrivi(p, frase)
 

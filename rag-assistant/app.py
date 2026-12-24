@@ -60,6 +60,25 @@ class Chat(scrolledtext.ScrolledText):
         self.config(state=tk.DISABLED)
 
 
+class Casella(tk.Text):
+    """Dove scrivi: Invio manda, Maiusc+Invio va a capo."""
+
+    def __init__(self, padre, invia):
+        super().__init__(padre, height=4, wrap=tk.WORD, font=FONT,
+                         relief=tk.SOLID, borderwidth=1, padx=6, pady=6)
+
+        def premuto(evento):
+            invia()
+            return "break"   # non aggiunge anche la riga vuota
+        self.bind("<Return>", premuto)
+        self.bind("<Shift-Return>", lambda e: None)
+
+    def leggi(self):
+        return self.get("1.0", tk.END).strip()
+
+    def vuota(self):
+        self.delete("1.0", tk.END)
+
 # ── Scheda 1: domande sui documenti ──────────────────────────
 
 class SchedaChiedi(ttk.Frame):
@@ -69,9 +88,8 @@ class SchedaChiedi(ttk.Frame):
 
         basso = ttk.Frame(self)
         basso.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        self.testo = ttk.Entry(basso, font=FONT)
+        self.testo = Casella(basso, self.invia)
         self.testo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.testo.bind("<Return>", lambda e: self.invia())
         self.bottone = ttk.Button(basso, text="Invia", command=self.invia,
                                   state=tk.DISABLED)
         self.bottone.pack(side=tk.RIGHT, padx=(8, 0))
@@ -95,10 +113,10 @@ class SchedaChiedi(ttk.Frame):
             self.chat.scrivi(f"Errore: {e}", "errore")
 
     def invia(self):
-        domanda = self.testo.get().strip()
+        domanda = self.testo.leggi()
         if not domanda or str(self.bottone["state"]) == tk.DISABLED:
             return
-        self.testo.delete(0, tk.END)
+        self.testo.vuota()
         self.bottone.config(state=tk.DISABLED)
         self.chat.scrivi(f"Tu: {domanda}\n", "tu")
         threading.Thread(target=self.rispondi, args=(domanda,),
@@ -142,13 +160,31 @@ class SchedaCrea(ttk.Frame):
                                    command=self.aggiungi_bozza)
         self.aggiungi.pack(side=tk.LEFT)
 
-        ttk.Label(self, text="Appunti:").pack(anchor="w", pady=(8, 2))
-        self.appunti = scrolledtext.ScrolledText(self, wrap=tk.WORD, font=FONT,
-                                                 height=7)
-        self.appunti.pack(fill=tk.X)
+        # in basso: risposta scritta e pulsanti rapidi
+        basso = ttk.Frame(self)
+        basso.pack(side=tk.BOTTOM, fill=tk.X)
+        self.testo = Casella(basso, self.rispondi)
+        self.testo.config(state=tk.DISABLED)
+        self.testo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.invia = ttk.Button(basso, text="Rispondi", state=tk.DISABLED,
+                                command=self.rispondi)
+        self.invia.pack(side=tk.RIGHT, padx=(8, 0))
+        self.rapidi = ttk.Frame(self, height=30)
+        self.rapidi.pack(side=tk.BOTTOM, fill=tk.X, pady=6)
 
-        comandi = ttk.Frame(self)
-        comandi.pack(fill=tk.X, pady=8)
+        # al centro: appunti sopra e chat sotto, con il bordo trascinabile
+        centro = tk.PanedWindow(self, orient=tk.VERTICAL, sashwidth=8,
+                                sashrelief=tk.RAISED)
+        centro.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        sopra, sotto = ttk.Frame(centro), ttk.Frame(centro)
+        centro.add(sopra, height=260, minsize=100)
+        centro.add(sotto, minsize=150)
+
+        ttk.Label(sopra, text="Appunti:").pack(anchor="w", pady=(0, 2))
+        self.appunti = scrolledtext.ScrolledText(sopra, wrap=tk.WORD,
+                                                 font=FONT, height=5)
+        comandi = ttk.Frame(sopra)
+        comandi.pack(side=tk.BOTTOM, fill=tk.X, pady=8)
         self.avvia = ttk.Button(comandi, text="Crea file", command=self.inizia)
         self.avvia.pack(side=tk.LEFT)
         self.annulla = ttk.Button(comandi, text="Annulla", state=tk.DISABLED,
@@ -157,20 +193,9 @@ class SchedaCrea(ttk.Frame):
         self.apri = ttk.Button(comandi, text="Apri il file", state=tk.DISABLED,
                                command=lambda: os.startfile(self.creato))
         self.apri.pack(side=tk.RIGHT)
+        self.appunti.pack(fill=tk.BOTH, expand=True)
 
-        # in basso: risposta scritta e pulsanti rapidi
-        basso = ttk.Frame(self)
-        basso.pack(side=tk.BOTTOM, fill=tk.X)
-        self.testo = ttk.Entry(basso, font=FONT, state=tk.DISABLED)
-        self.testo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.testo.bind("<Return>", lambda e: self.rispondi())
-        self.invia = ttk.Button(basso, text="Rispondi", state=tk.DISABLED,
-                                command=self.rispondi)
-        self.invia.pack(side=tk.RIGHT, padx=(8, 0))
-        self.rapidi = ttk.Frame(self, height=30)
-        self.rapidi.pack(side=tk.BOTTOM, fill=tk.X, pady=6)
-
-        self.chat = Chat(self)
+        self.chat = Chat(sotto)
         self.chat.pack(fill=tk.BOTH, expand=True)
         self.aggiorna_bozze()
 
@@ -269,14 +294,14 @@ class SchedaCrea(ttk.Frame):
         if not self.in_attesa:
             return
         if valore is None:
-            valore = self.testo.get().strip()
+            valore = self.testo.leggi()
         self.chiudi_domanda()
         self.chat.scrivi(f"Tu: {etichetta or valore or '(Invio)'}\n", "tu")
         self.risposte.put(valore)
 
     def chiudi_domanda(self):
         self.in_attesa = False
-        self.testo.delete(0, tk.END)
+        self.testo.vuota()
         self.testo.config(state=tk.DISABLED)
         self.invia.config(state=tk.DISABLED)
         for w in self.rapidi.winfo_children():
@@ -339,7 +364,7 @@ class SchedaCrea(ttk.Frame):
 if __name__ == "__main__":
     finestra = tk.Tk()
     finestra.title("Assistente scuola")
-    finestra.geometry("900x780")
+    finestra.geometry("1000x900")
     schede = ttk.Notebook(finestra)
     schede.add(SchedaChiedi(schede), text="  Chiedi  ")
     schede.add(SchedaCrea(schede), text="  Crea file  ")

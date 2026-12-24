@@ -60,9 +60,35 @@ def leggi_punti(path):
 
 # ── 1. Dividere ──────────────────────────────────────────────
 
+ETICHETTA = re.compile(r"([A-ZÈ][\w'’ ]{1,25}): ")   # "PDP: ", "Uscite: "
+
+
 def dividi(testo):
-    if not testo.strip():
-        return []
+    """Le frasi con un'etichetta si dividono da sole e la conservano:
+    "PDP: due vecchi, uno nuovo" -> "PDP: due vecchi", "PDP: uno nuovo"."""
+    gruppi = []
+    for frase in re.split(r"(?<=[.!?])\s+|\n+", testo.strip()):
+        m = ETICHETTA.match(frase)
+        if m or not gruppi or gruppi[-1][0]:
+            gruppi.append([m.group(1) if m else "", frase])
+        else:
+            gruppi[-1][1] += " " + frase
+
+    voci = []
+    for etichetta, pezzo in gruppi:
+        if not pezzo.strip():
+            continue
+        for voce in dividi_pezzo(pezzo):
+            if etichetta and not voce.lower().startswith(etichetta.lower()):
+                voce = f"{etichetta}: {voce}"
+                voci.append(voce.strip().rstrip("."))
+        # se una voce è solo l'inizio di un'altra, tengo la più completa
+        return [v for i, v in enumerate(voci) if not any(
+            a.startswith(v + " ") or (a == v and j < i)
+            for j, a in enumerate(voci) if j != i)]
+
+
+def dividi_pezzo(testo):
     schema = {"type": "object", "required": ["informazioni"], "properties": {
         "informazioni": {"type": "array", "items": {"type": "string"}}}}
     return chiedi_json(f"""Dividi questi appunti in informazioni singole.
@@ -72,6 +98,8 @@ Regole:
 - Copia le parole degli appunti. Non aggiungere, spiegare o riassumere.
 - Non saltare nulla. Tieni sempre numeri, date, orari e nomi.
 - Ogni voce deve capirsi da sola: se serve, ripeti il soggetto.
+- Un evento resta in una voce sola, con data, luogo e tutte le persone.
+- Non trasformare gli appunti in frasi: "male matematica" resta così.
 
 APPUNTI:
 {testo}""", schema)["informazioni"]

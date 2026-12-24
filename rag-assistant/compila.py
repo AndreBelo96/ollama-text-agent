@@ -6,12 +6,14 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from bozza import analizza, e_giallo
+from config.settings import BOZZE
+from dialogo import input, print
 from organizza import CARTELLA, chiedi_json, leggi_punti
 from verbale import (compila_presenze, compila_punto, elimina,
                      leggi_precedente, scrivi, scrivi_cella, scrivi_voti,
                      vale_per)
 
-CLASSI = CARTELLA / "classi.json"
+CLASSI = BOZZE / "classi.json"
 
 # ── Domande ──────────────────────────────────────────────────
 
@@ -133,6 +135,7 @@ def trova_assenti(frasi, docenti):
                 chi = [docenti[-1]]
         trovati += [d[1] for d in chi if d[1] not in trovati]
     return trovati
+
 # ── Modello, con controlli ───────────────────────────────────
 
 PAROLE_NUMERO = {p: n for n, p in enumerate(

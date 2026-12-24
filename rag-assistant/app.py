@@ -1,173 +1,348 @@
-import tkinter as tk
-from tkinter import scrolledtext
+import os
+import queue
+import re
+import shutil
 import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, scrolledtext, ttk
+
+import dialogo
+from bozza import analizza
+from compila import compila
+from config.settings import BOZZE, CREATI
 from main import setup_rag
+from organizza import leggi_punti, organizza
 from rag import rispondi
 
-class RAGApp:
-    def __init__(self, root):
-        self.root = root
-        self.root.title("Assistente scuola")
-        self.root.geometry("800x700")
+FONT = ("Arial", 11)
+
+# I thread non possono toccare la finestra: mettono qui le modifiche
+# e la finestra le esegue da sola, 20 volte al secondo.
+DA_FARE = queue.Queue()
+
+
+def esegui(modifica):
+    DA_FARE.put(modifica)
+
+
+def controlla_coda(finestra):
+    while not DA_FARE.empty():
+        DA_FARE.get()()
+    finestra.after(50, controlla_coda, finestra)
+
+
+class Chat(scrolledtext.ScrolledText):
+    """Riquadro dei messaggi, usato da tutte e due le schede."""
+
+    def __init__(self, padre):
+        super().__init__(padre, wrap=tk.WORD, font=FONT, state=tk.DISABLED,
+                         height=10)
+        self.tag_config("tu", foreground="#2255cc", font=(*FONT, "bold"))
+        self.tag_config("risposta", foreground="#1a7a1a")
+        self.tag_config("domanda", foreground="#222222", font=(*FONT, "bold"))
+        self.tag_config("info", foreground="#666666")
+        self.tag_config("avviso", foreground="#cc7700")
+        self.tag_config("errore", foreground="#cc0000")
+
+    def scrivi(self, testo, stile="info"):
+        """Si può chiamare anche da un thread."""
+        def aggiorna():
+            self.config(state=tk.NORMAL)
+            self.insert(tk.END, testo + "\n", stile)
+            self.config(state=tk.DISABLED)
+            self.see(tk.END)
+        esegui(aggiorna)
+
+    def svuota(self):
+        self.config(state=tk.NORMAL)
+        self.delete("1.0", tk.END)
+        self.config(state=tk.DISABLED)
+
+
+# ── Scheda 1: domande sui documenti ──────────────────────────
+
+class SchedaChiedi(ttk.Frame):
+    def __init__(self, padre):
+        super().__init__(padre, padding=10)
         self.index = None
-        self.build_ui()
-        self.load_rag()
 
-    def build_ui(self):
-        # Header
-        tk.Label(
-            self.root,
-            text="Assistente scuola",
-            font=("Arial", 18, "bold")
-        ).pack(pady=10)
+        basso = ttk.Frame(self)
+        basso.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.testo = ttk.Entry(basso, font=FONT)
+        self.testo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.testo.bind("<Return>", lambda e: self.invia())
+        self.bottone = ttk.Button(basso, text="Invia", command=self.invia,
+                                  state=tk.DISABLED)
+        self.bottone.pack(side=tk.RIGHT, padx=(8, 0))
+        self.stato = ttk.Label(self, text="Carico i documenti...")
+        self.stato.pack(side=tk.BOTTOM, anchor="w", pady=(6, 0))
+        self.chat = Chat(self)
+        self.chat.pack(fill=tk.BOTH, expand=True)
 
-        # Chat display
-        self.chat_display = scrolledtext.ScrolledText(
-            self.root,
-            wrap=tk.WORD,
-            font=("Arial", 11),
-            state=tk.DISABLED,
-            height=18
-        )
-        self.chat_display.pack(fill=tk.BOTH, expand=True, padx=15, pady=5)
+        threading.Thread(target=self.carica, daemon=True).start()
 
-        # Tag colori per chat
-        self.chat_display.tag_config("you", foreground="#2255cc", font=("Arial", 11, "bold"))
-        self.chat_display.tag_config("assistant", foreground="#1a7a1a", font=("Arial", 11))
-        self.chat_display.tag_config("sources", foreground="#888888", font=("Arial", 9, "italic"))
-        self.chat_display.tag_config("separator", foreground="#cccccc")
-        self.chat_display.tag_config("valid", foreground="#1a7a1a", font=("Arial", 10))
-        self.chat_display.tag_config("warning", foreground="#cc7700", font=("Arial", 10))
-        self.chat_display.tag_config("error", foreground="#cc0000", font=("Arial", 10))
+    def imposta_stato(self, testo):
+        esegui(lambda: self.stato.config(text=testo))
 
-        # Pipeline status frame
-        status_outer = tk.LabelFrame(
-            self.root,
-            text="Pipeline Status",
-            font=("Arial", 10)
-        )
-        status_outer.pack(fill=tk.X, padx=15, pady=5)
-
-        self.pipeline_labels = {}
-        steps = [
-            ("retrieval", "Ricerca nei documenti"),
-            ("generation", "Scrittura risposta"),
-        ]
-
-        for key, label in steps:
-            row = tk.Frame(status_outer)
-            row.pack(anchor="w", padx=10, pady=1)
-            tk.Label(row, text=label, font=("Arial", 10), width=22, anchor="w").pack(side=tk.LEFT)
-            lbl = tk.Label(row, text="⏸ Idle", font=("Arial", 10), fg="gray", width=15, anchor="w")
-            lbl.pack(side=tk.LEFT)
-            self.pipeline_labels[key] = lbl
-
-        # Input area
-        input_frame = tk.Frame(self.root)
-        input_frame.pack(fill=tk.X, padx=15, pady=10)
-
-        self.user_input = tk.Text(
-            input_frame,
-            height=2,
-            font=("Arial", 11),
-            wrap=tk.WORD
-        )
-        self.user_input.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.user_input.bind("<Return>", lambda e: (self.send(), "break")[1])
-        self.user_input.bind("<Shift-Return>", lambda e: None)
-
-        self.send_button = tk.Button(
-            input_frame,
-            text="Send",
-            command=self.send,
-            width=8,
-            height=2,
-            state=tk.DISABLED
-        )
-        self.send_button.pack(side=tk.RIGHT, padx=(5, 0))
-
-    def set_step(self, key, status, color):
-        self.root.after(0, lambda: self.pipeline_labels[key].config(text=status, fg=color))
-
-    def reset_steps(self):
-        for key in self.pipeline_labels:
-            self.set_step(key, "⏸ Idle", "gray")
-
-    def append_chat(self, text, tag):
-        def update():
-            self.chat_display.config(state=tk.NORMAL)
-            self.chat_display.insert(tk.END, text, tag)
-            self.chat_display.config(state=tk.DISABLED)
-            self.chat_display.see(tk.END)
-        self.root.after(0, update)
-
-    def load_rag(self):
-        self.append_chat("Setting up RAG pipeline...\n", "sources")
-
-        def run():
-            try:
-                self.index = setup_rag()
-                self.root.after(0, self.on_rag_ready)
-            except Exception as e:
-                self.append_chat(f"Errore: {e}\n", "error")
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def on_rag_ready(self):
-        self.append_chat("RAG Assistant pronto! Chiedimi qualsiasi cosa riguardo la scuola.\n\n", "sources")
-        self.append_chat("─" * 60 + "\n\n", "separator")
-        self.send_button.config(state=tk.NORMAL)
-        self.user_input.focus()
-
-    def send(self):
-        question = self.user_input.get("1.0", tk.END).strip()
-        if not question or self.index is None:
-            return
-
-        self.user_input.delete("1.0", tk.END)
-        self.send_button.config(state=tk.DISABLED)
-        self.reset_steps()
-
-        self.append_chat(f"You: {question}\n\n", "you")
-
-        threading.Thread(
-            target=self.run_pipeline,
-            args=(question,),
-            daemon=True
-        ).start()
-
-    def run_pipeline(self, question):
-        def avanzamento(passo, testo):
-            if testo is None:
-                self.set_step(passo, "⏳ In corso...", "orange")
-            else:
-                self.set_step(passo, f"✅ {testo}", "green")
-
+    def carica(self):
         try:
-            risultato = rispondi(self.index, question, avanzamento)
-            self.root.after(0, lambda: self.show_answer(*risultato))
+            self.index = setup_rag()
+            self.imposta_stato("Pronto")
+            esegui(lambda: self.bottone.config(state=tk.NORMAL))
         except Exception as e:
-            messaggio = str(e)
-            self.root.after(0, lambda: self.show_error(messaggio))
+            self.imposta_stato("Non disponibile")
+            self.chat.scrivi(f"Errore: {e}", "errore")
 
-    def show_answer(self, risposta, fonti, esito, motivo):
-        self.append_chat(f"Assistente:\n{risposta}\n\n", "assistant")
+    def invia(self):
+        domanda = self.testo.get().strip()
+        if not domanda or str(self.bottone["state"]) == tk.DISABLED:
+            return
+        self.testo.delete(0, tk.END)
+        self.bottone.config(state=tk.DISABLED)
+        self.chat.scrivi(f"Tu: {domanda}\n", "tu")
+        threading.Thread(target=self.rispondi, args=(domanda,),
+                         daemon=True).start()
 
-        self.append_chat("Controlla sempre la fonte.\n", "warning")
+    def rispondi(self, domanda):
+        passi = {"retrieval": "Cerco nei documenti...",
+                 "generation": "Scrivo la risposta..."}
+        try:
+            risposta, fonti, _, _ = rispondi(
+                self.index, domanda,
+                lambda passo, testo: self.imposta_stato(passi.get(passo, "")))
+            self.chat.scrivi(f"{risposta}\n", "risposta")
+            elenco = "\n".join(f"  [{i}] {f}" for i, f in enumerate(fonti, 1))
+            self.chat.scrivi("Controlla sempre la fonte.", "avviso")
+            self.chat.scrivi(f"Fonti:\n{elenco}\n" + "─" * 50, "info")
+        except Exception as e:
+            self.chat.scrivi(f"Errore: {e}\n", "errore")
+        self.imposta_stato("Pronto")
+        esegui(lambda: self.bottone.config(state=tk.NORMAL))
 
-        elenco = "\n".join(f"  [{i}] {f}" for i, f in enumerate(fonti, 1))
-        self.append_chat(f"Fonti:\n{elenco}\n", "sources")
-        self.append_chat("\n" + "─" * 60 + "\n\n", "separator")
 
-        self.send_button.config(state=tk.NORMAL)
-        self.reset_steps()
+# ── Scheda 2: creare un file da una bozza ────────────────────
 
-    def show_error(self, error):
-        self.append_chat(f"Error: {error}\n\n", "sources")
-        self.send_button.config(state=tk.NORMAL)
-        self.reset_steps()
+class SchedaCrea(ttk.Frame):
+    def __init__(self, padre):
+        super().__init__(padre, padding=10)
+        self.risposte = queue.Queue()
+        self.in_attesa = False
+        self.creato = None
+        BOZZE.mkdir(parents=True, exist_ok=True)
+        CREATI.mkdir(parents=True, exist_ok=True)
+
+        # riga in alto: scelta della bozza
+        alto = ttk.Frame(self)
+        alto.pack(fill=tk.X)
+        ttk.Label(alto, text="Bozza:").pack(side=tk.LEFT)
+        self.scelta = ttk.Combobox(alto, state="readonly", font=FONT)
+        self.scelta.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self.aggiungi = ttk.Button(alto, text="Aggiungi bozza...",
+                                   command=self.aggiungi_bozza)
+        self.aggiungi.pack(side=tk.LEFT)
+
+        ttk.Label(self, text="Appunti:").pack(anchor="w", pady=(8, 2))
+        self.appunti = scrolledtext.ScrolledText(self, wrap=tk.WORD, font=FONT,
+                                                 height=7)
+        self.appunti.pack(fill=tk.X)
+
+        comandi = ttk.Frame(self)
+        comandi.pack(fill=tk.X, pady=8)
+        self.avvia = ttk.Button(comandi, text="Crea file", command=self.inizia)
+        self.avvia.pack(side=tk.LEFT)
+        self.annulla = ttk.Button(comandi, text="Annulla", state=tk.DISABLED,
+                                  command=self.ferma)
+        self.annulla.pack(side=tk.LEFT, padx=8)
+        self.apri = ttk.Button(comandi, text="Apri il file", state=tk.DISABLED,
+                               command=lambda: os.startfile(self.creato))
+        self.apri.pack(side=tk.RIGHT)
+
+        # in basso: risposta scritta e pulsanti rapidi
+        basso = ttk.Frame(self)
+        basso.pack(side=tk.BOTTOM, fill=tk.X)
+        self.testo = ttk.Entry(basso, font=FONT, state=tk.DISABLED)
+        self.testo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.testo.bind("<Return>", lambda e: self.rispondi())
+        self.invia = ttk.Button(basso, text="Rispondi", state=tk.DISABLED,
+                                command=self.rispondi)
+        self.invia.pack(side=tk.RIGHT, padx=(8, 0))
+        self.rapidi = ttk.Frame(self, height=30)
+        self.rapidi.pack(side=tk.BOTTOM, fill=tk.X, pady=6)
+
+        self.chat = Chat(self)
+        self.chat.pack(fill=tk.BOTH, expand=True)
+        self.aggiorna_bozze()
+
+    # -- bozze --
+
+    def aggiorna_bozze(self, scegli=None):
+        nomi = sorted(p.stem for p in BOZZE.glob("*.docx")
+                      if not p.name.startswith("~$"))
+        self.scelta["values"] = nomi
+        if nomi:
+            self.scelta.set(scegli or nomi[0])
+        else:
+            self.chat.scrivi("Non ci sono ancora bozze: premi "
+                             "\"Aggiungi bozza\" e scegli un file Word.")
+
+    def aggiungi_bozza(self):
+        file = filedialog.askopenfilename(filetypes=[("Word", "*.docx")])
+        if not file:
+            return
+        origine = Path(file)
+        try:
+            punti, campi = leggi_punti(file), analizza(file)
+        except Exception as e:
+            messagebox.showerror("Bozza", f"Non riesco a leggere il file: {e}")
+            return
+        destinazione = BOZZE / origine.name
+        if destinazione.exists() and not messagebox.askyesno(
+                "Bozza", f"\"{origine.stem}\" c'è già. La sostituisco?"):
+            return
+        if origine.resolve() != destinazione.resolve():
+            shutil.copy(origine, destinazione)
+        self.aggiorna_bozze(origine.stem)
+
+        def quanti(tipo):
+            return sum(c["tipo"] == tipo for c in campi)
+        self.chat.scrivi(
+            f"Aggiunta \"{origine.stem}\": {len(punti) - 1} punti, "
+            f"{quanti('testo')} testi da scrivere, {quanti('spazi')} righe con "
+            f"spazi, {quanti('tabella')} tabelle, {quanti('giallo')} righe in "
+            "giallo.")
+        for c in campi:
+            if c["tipo"] == "tabella" and not re.search(
+                    r"docente|rappresentanti", c["contesto"]):
+                self.chat.scrivi("Tabella che non conosco, per ora da compilare "
+                                 f"a mano: {c['contesto']}", "avviso")
+        if len(campi) < 3:
+            self.chat.scrivi("Ho trovato pochissimo da compilare: forse questa "
+                             "bozza è fatta in un modo che non conosco.", "avviso")
+
+    # -- domande: il lavoro gira in un thread e aspetta la risposta --
+
+    def chiedi(self, domanda):
+        """Prende il posto di input(). Viene chiamata dal thread."""
+        esegui(lambda: self.mostra_domanda(domanda))
+        risposta = self.risposte.get()
+        if risposta is None:
+            raise dialogo.Annullato
+        return risposta
+
+    def mostra_domanda(self, domanda):
+        self.chat.scrivi(domanda.strip(), "domanda")
+        self.in_attesa = True
+        self.testo.config(state=tk.NORMAL)
+        self.invia.config(state=tk.NORMAL)
+        self.testo.focus()
+
+        proposta = re.search(r"\[Invio = (.+?)\]", domanda)
+        if "(s/n)" in domanda:
+            pulsanti = [("Sì", "s"), ("No", "n")]
+        elif proposta:
+            pulsanti = [(f"Usa: {proposta.group(1)}", "")]
+        elif "Punto non trattato" in domanda:
+            pulsanti = [("Punto non trattato", "")]
+        elif re.search(r"va bene|completo", domanda):
+            pulsanti = [("Va bene", "")]
+        elif "Invio per aggiungere" in domanda:
+            pulsanti = [("Aggiungi", "")]
+        elif "Invio" in domanda:
+            pulsanti = [("Salta", "")]
+        else:
+            pulsanti = []
+        for nome, valore in pulsanti:
+            ttk.Button(self.rapidi, text=nome,
+                       command=lambda v=valore, n=nome: self.rispondi(v, n)
+                       ).pack(side=tk.LEFT, padx=(0, 8))
+        if "Percorso" in domanda:
+            ttk.Button(self.rapidi, text="Scegli file...",
+                       command=self.scegli_file).pack(side=tk.LEFT)
+
+    def scegli_file(self):
+        file = filedialog.askopenfilename(filetypes=[("Word", "*.docx")])
+        if file:
+            self.rispondi(file)
+
+    def rispondi(self, valore=None, etichetta=None):
+        if not self.in_attesa:
+            return
+        if valore is None:
+            valore = self.testo.get().strip()
+        self.chiudi_domanda()
+        self.chat.scrivi(f"Tu: {etichetta or valore or '(Invio)'}\n", "tu")
+        self.risposte.put(valore)
+
+    def chiudi_domanda(self):
+        self.in_attesa = False
+        self.testo.delete(0, tk.END)
+        self.testo.config(state=tk.DISABLED)
+        self.invia.config(state=tk.DISABLED)
+        for w in self.rapidi.winfo_children():
+            w.destroy()
+
+    # -- creazione --
+
+    def inizia(self):
+        appunti = self.appunti.get("1.0", tk.END).strip()
+        if not self.scelta.get() or not appunti:
+            messagebox.showinfo("Crea file", "Scegli una bozza e scrivi gli "
+                                             "appunti.")
+            return
+        self.risposte = queue.Queue()
+        self.chat.svuota()
+        self.occupato(True)
+        dialogo.collega(self.chat.scrivi, self.chiedi)
+        threading.Thread(target=self.lavora, daemon=True,
+                         args=(self.scelta.get(), appunti)).start()
+
+    def lavora(self, nome, appunti):
+        try:
+            bozza = BOZZE / f"{nome}.docx"
+            dati = organizza(bozza, appunti)
+            uscita = CREATI / f"{nome} {dati['classe']}.docx"
+            n = 2
+            while uscita.exists():   # non sovrascrive mai un file già creato
+                uscita = CREATI / f"{nome} {dati['classe']} ({n}).docx"
+                n += 1
+            avvisi = compila(bozza, dati, uscita)
+            for a in avvisi:
+                self.chat.scrivi(f"⚠️ {a}", "avviso")
+            self.chat.scrivi(f"\nCreato: {uscita.name}\n"
+                             "Rileggilo tutto prima di consegnarlo.", "risposta")
+            self.creato = uscita
+            esegui(lambda: self.apri.config(state=tk.NORMAL))
+        except dialogo.Annullato:
+            self.chat.scrivi("Annullato: non ho creato nessun file.", "avviso")
+        except Exception as e:
+            self.chat.scrivi(f"Errore: {e}", "errore")
+        esegui(lambda: self.occupato(False))
+
+    def ferma(self):
+        self.annulla.config(state=tk.DISABLED)
+        self.chat.scrivi("Mi fermo appena possibile...", "avviso")
+        self.chiudi_domanda()
+        self.risposte.put(None)
+
+    def occupato(self, si):
+        for w in (self.avvia, self.aggiungi):
+            w.config(state=tk.DISABLED if si else tk.NORMAL)
+        self.scelta.config(state=tk.DISABLED if si else "readonly")
+        self.annulla.config(state=tk.NORMAL if si else tk.DISABLED)
+        if si:
+            self.apri.config(state=tk.DISABLED)
+        else:
+            self.chiudi_domanda()
+
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = RAGApp(root)
-    root.mainloop()
+    finestra = tk.Tk()
+    finestra.title("Assistente scuola")
+    finestra.geometry("900x780")
+    schede = ttk.Notebook(finestra)
+    schede.add(SchedaChiedi(schede), text="  Chiedi  ")
+    schede.add(SchedaCrea(schede), text="  Crea file  ")
+    schede.pack(fill=tk.BOTH, expand=True)
+    controlla_coda(finestra)
+    finestra.mainloop()

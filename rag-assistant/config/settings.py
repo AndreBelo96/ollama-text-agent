@@ -22,3 +22,8 @@ CHUNK_SIZE = 512
 CHUNK_OVERLAP = 50
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
+
+# Creazione file: una cartella di bozze per ogni scuola
+SCUOLA = "natta"
+BOZZE = BASE_DIR / "data" / "bozze" / SCUOLA
+CREATI = BASE_DIR / "data" / "creati"

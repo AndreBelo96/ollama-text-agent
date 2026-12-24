@@ -7,6 +7,7 @@ from docx import Document
 
 from bozza import e_titolo
 from config.settings import OLLAMA_MODEL, OLLAMA_URL
+from dialogo import input, print
 from verbale import vale_per
 
 CARTELLA = Path(__file__).resolve().parent / "data" / "verbali"

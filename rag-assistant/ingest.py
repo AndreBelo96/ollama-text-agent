@@ -6,6 +6,7 @@ from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
 
 from config.settings import DOCUMENTS_PATH
 from main import setup_models, setup_vector_store
+from tabelle import leggi_pagine
 
 ESTENSIONI = {".pdf", ".docx", ".txt", ".md"}
 
@@ -48,10 +49,14 @@ def load_file(path):
         file_metadata=build_metadata,
     ).load_data()
 
+    if Path(path).suffix.lower() == ".pdf":
+        for i, testo in leggi_pagine(path).items():
+            if i < len(docs):
+                docs[i].set_content(testo)
+
     togli_intestazioni(docs)
     docs = [d for d in docs if d.text.strip()]
 
-    # l'hash serve a noi, non al modello
     for d in docs:
         d.excluded_embed_metadata_keys = ["hash", "percorso"]
         d.excluded_llm_metadata_keys = ["hash", "percorso"]

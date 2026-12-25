@@ -5,6 +5,7 @@ from rank_bm25 import BM25Okapi
 
 from config.settings import GLOSSARIO, OLLAMA_MODEL, OLLAMA_URL, TOP_K
 from main import setup_vector_store
+from tabelle import SEGNO
 
 PAROLE_VUOTE = set(
     "il lo la i gli le un uno una di a da in con su per tra fra e o ma se che "
@@ -157,10 +158,13 @@ def righe_persona(chunks, persone):
     trovate = []
 
     for c in chunks:
-        # solo il documento più pertinente
         if c["meta"]["percorso"] != chunks[0]["meta"]["percorso"]:
             continue
-        righe = [r.strip() for r in c["testo"].splitlines() if r.strip()]
+        for riga in c["testo"].splitlines():
+            if riga.startswith(SEGNO) and contiene_persona(riga, persone):
+                trovate.append(f"- {nome_fonte(c)}: {riga[len(SEGNO):]}")
+        righe = [r.strip() for r in c["testo"].splitlines()
+                 if r.strip() and not r.startswith(SEGNO)]
         for i, riga in enumerate(righe):
             if not contiene_persona(riga, persone):
                 continue
@@ -196,12 +200,12 @@ def chiedi(prompt):
             "model": OLLAMA_MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
-            "think": False,         # niente ragionamento interno
-            "keep_alive": "30m",    # tiene il modello in memoria
+            "think": False,
+            "keep_alive": "30m",
             "options": {
                 "temperature": 0,
-                "num_ctx": 12288,    # basta per 10 chunk
-                "num_predict": 800, # lunghezza massima della risposta
+                "num_ctx": 16384,
+                "num_predict": 800,
             },
         },
         timeout=300,
@@ -233,7 +237,10 @@ REGOLE:
      contrappello);
   3) cosa dipende da dati che mancano nelle fonti, come il suo orario o la
      sua classe. Non dedurli.
-- Se ci sono RIGHE CON IL NOME, usale: a sinistra di "->" c'è il luogo o
+- Ogni riga che inizia con "▪" è una riga di tabella completa: prima il titolo
+  della tabella, poi i valori. Non mescolare valori di righe diverse. Per
+  sapere chi è primo confronta solo le righe con lo stesso titolo.
+- Se ci sono RIGHE CON IL NOME, usale. Se c'è "->", a sinistra c'è il luogo o
   l'attività (conta di più la parte vicina alla freccia), a destra la persona.
   Riporta i numeri tra parentesi come sono.
 - Se la domanda riguarda più casi, rispondi per ciascuno separatamente.
@@ -294,7 +301,9 @@ def rispondi(index, domanda, avanzamento=lambda passo, testo: None):
         return "Non trovo questa informazione nei documenti.", [], "INCOMPLETA", ""
 
     persone = trova_persone([c["testo"] for c in chunks], domanda)
-    if not contiene_persona(chunks[0]["testo"], persone):
+    file_top = chunks[0]["meta"]["percorso"]
+    if not any(contiene_persona(c["testo"], persone) for c in chunks
+               if c["meta"]["percorso"] == file_top):
         persone = []
     righe = righe_persona(chunks, persone)
     if righe:

@@ -8,6 +8,8 @@ CHROMA_PATH = BASE_DIR / "data" / "chroma_db"
 OLLAMA_MODEL = "gemma4:12b-it-qat"
 EMBED_MODEL = "bge-m3"
 COLLECTION_NAME = "scuola_docs_v2"
+MODELLO_VOCE = "large-v3-turbo"
+COLLECTION_NAME = "scuola_docs_v3"
 TOP_K = 6
 
 GLOSSARIO = {

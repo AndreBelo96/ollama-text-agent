@@ -4,16 +4,20 @@ import re
 import shutil
 import threading
 import tkinter as tk
+import json
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
+from voce import trascrivi
 
 import dialogo
 from bozza import analizza
-from compila import compila
+from compila import CLASSI, compila
 from config.settings import BOZZE, CREATI
 from main import setup_rag
 from organizza import leggi_punti, organizza
 from rag import rispondi
+
+
 
 FONT = ("Arial", 11)
 
@@ -146,6 +150,7 @@ class SchedaCrea(ttk.Frame):
         super().__init__(padre, padding=10)
         self.risposte = queue.Queue()
         self.in_attesa = False
+        self.fermato = False
         self.creato = None
         BOZZE.mkdir(parents=True, exist_ok=True)
         CREATI.mkdir(parents=True, exist_ok=True)
@@ -187,9 +192,14 @@ class SchedaCrea(ttk.Frame):
         comandi.pack(side=tk.BOTTOM, fill=tk.X, pady=8)
         self.avvia = ttk.Button(comandi, text="Crea file", command=self.inizia)
         self.avvia.pack(side=tk.LEFT)
+        self.vocale = ttk.Button(comandi, text="Carica vocale...",
+                                 command=self.carica_vocale)
+        self.vocale.pack(side=tk.LEFT, padx=(8, 0))
+        self.stato = ttk.Label(comandi)
         self.annulla = ttk.Button(comandi, text="Annulla", state=tk.DISABLED,
                                   command=self.ferma)
         self.annulla.pack(side=tk.LEFT, padx=8)
+        self.stato.pack(side=tk.LEFT)
         self.apri = ttk.Button(comandi, text="Apri il file", state=tk.DISABLED,
                                command=lambda: os.startfile(self.creato))
         self.apri.pack(side=tk.RIGHT)
@@ -307,6 +317,42 @@ class SchedaCrea(ttk.Frame):
         for w in self.rapidi.winfo_children():
             w.destroy()
 
+    # -- vocale --
+
+    def carica_vocale(self):
+        file = filedialog.askopenfilename(filetypes=[
+            ("Audio", "*.m4a *.mp3 *.wav *.ogg *.opus *.aac *.mp4 *.3gp"),
+            ("Tutti i file", "*.*")])
+        if file:
+            self.occupato(True)
+            threading.Thread(target=self.ascolta, args=(file,),
+                             daemon=True).start()
+
+    def ascolta(self, file):
+        def avanzamento(testo):
+            if self.fermato:
+                raise dialogo.Annullato
+            esegui(lambda: self.stato.config(text=testo))
+        try:
+            nomi = set()
+            if CLASSI.exists():
+                for c in json.loads(CLASSI.read_text("utf-8")).values():
+                    nomi |= {nome for _, nome in c["docenti"]}
+            testo = trascrivi(file, sorted(nomi), avanzamento)
+            if testo:
+                esegui(lambda: self.appunti.insert(tk.END, testo + "\n"))
+                self.chat.scrivi("Vocale trascritto. Rileggi gli appunti, "
+                                 "soprattutto nomi, date e numeri, poi premi "
+                                 "\"Crea file\".", "avviso")
+            else:
+                self.chat.scrivi("Non ho sentito parole in questo file.",
+                                 "avviso")
+        except dialogo.Annullato:
+            self.chat.scrivi("Trascrizione annullata.", "avviso")
+        except Exception as e:
+            self.chat.scrivi(f"Errore: {e}", "errore")
+        esegui(lambda: self.occupato(False))
+
     # -- creazione --
 
     def inizia(self):
@@ -345,19 +391,22 @@ class SchedaCrea(ttk.Frame):
         esegui(lambda: self.occupato(False))
 
     def ferma(self):
+        self.fermato = True
         self.annulla.config(state=tk.DISABLED)
         self.chat.scrivi("Mi fermo appena possibile...", "avviso")
         self.chiudi_domanda()
         self.risposte.put(None)
 
     def occupato(self, si):
-        for w in (self.avvia, self.aggiungi):
+        for w in (self.avvia, self.aggiungi, self.vocale):
             w.config(state=tk.DISABLED if si else tk.NORMAL)
         self.scelta.config(state=tk.DISABLED if si else "readonly")
         self.annulla.config(state=tk.NORMAL if si else tk.DISABLED)
         if si:
+            self.fermato = False
             self.apri.config(state=tk.DISABLED)
         else:
+            self.stato.config(text="")
             self.chiudi_domanda()
 
 
